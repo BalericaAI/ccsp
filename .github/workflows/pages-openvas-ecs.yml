@@ -1,10 +1,12 @@
-name: Publish OpenVAS ECS documentation
+name: Publish OpenVAS ECS documentation (single + multi-cloud)
 
 on:
   push:
     branches: [main]
     paths:
       - 'openvas-ecs/README.md'
+      - 'openvas-ecs-Multi/openvas-ecs/**/README.md'
+      - 'openvas-ecs-Multi/openvas-ecs/README.md'
       - '.github/workflows/pages-openvas-ecs.yml'
   workflow_dispatch:
 
@@ -14,7 +16,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages-openvas-ecs
+  group: github-pages
   cancel-in-progress: true
 
 jobs:
@@ -27,38 +29,51 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Convert OpenVAS README to a static page
+      - name: Build both OpenVAS documentation sites
         shell: bash
         run: |
           python -m pip install --disable-pip-version-check 'markdown==3.10'
-          mkdir -p _site
+          mkdir -p _site/multi-cloud/aws _site/multi-cloud/gcp
           python - <<'PY'
           from pathlib import Path
           import markdown
 
-          source = Path('openvas-ecs/README.md').read_text(encoding='utf-8')
-          content = markdown.markdown(source, extensions=['fenced_code', 'tables', 'toc', 'sane_lists'])
-          page = '''<!doctype html>
-          <html lang="en"><head>
-          <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>OpenVAS on ECS | CCSP</title>
-          <style>
-          :root{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color-scheme:dark}
-          *{box-sizing:border-box}body{background:#0d1117;color:#e6edf3;line-height:1.6;margin:0}
-          header{background:#161b22;border-bottom:1px solid #30363d;padding:1rem max(1rem,calc((100vw - 1100px)/2))}
-          main{max-width:1100px;margin:auto;padding:2rem 1.2rem 5rem}
-          a{color:#58a6ff}header a{color:#7ee787;text-decoration:none;font-weight:650}
-          h2{border-bottom:1px solid #30363d;padding-top:1rem;padding-bottom:.4rem}
-          pre{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:1rem;overflow:auto}
-          code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-          :not(pre)>code{background:#21262d;padding:.1rem .3rem;border-radius:4px}
-          table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto}
-          th,td{border:1px solid #30363d;padding:.5rem .7rem;text-align:left}
-          th{background:#21262d}blockquote{border-left:4px solid #58a6ff;margin-left:0;padding:.2rem 1rem;color:#b1bac4}
-          </style></head><body>
-          <header><a href="https://github.com/BalericaAI/ccsp/tree/main/openvas-ecs">BalericaAI / ccsp / openvas-ecs</a></header>
-          <main>''' + content + '</main></body></html>'
-          Path('_site/index.html').write_text(page, encoding='utf-8')
+          root = Path('openvas-ecs-Multi/openvas-ecs')
+          pages = [
+              ('openvas-ecs/README.md', '_site/index.html', 'OpenVAS ECS | AWS'),
+              (str(root / 'README.md'), '_site/multi-cloud/index.html', 'OpenVAS | AWS + GCP'),
+              (str(root / 'aws/README.md'), '_site/multi-cloud/aws/README.html', 'OpenVAS | AWS'),
+              (str(root / 'gcp/README.md'), '_site/multi-cloud/gcp/README.html', 'OpenVAS | GCP'),
+          ]
+          css = '''
+            :root{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color-scheme:dark}
+            *{box-sizing:border-box}body{background:#0d1117;color:#e6edf3;line-height:1.65;margin:0}
+            header{background:#161b22;border-bottom:1px solid #30363d;padding:1rem max(1rem,calc((100vw - 1100px)/2))}
+            main{max-width:1100px;margin:auto;padding:2rem 1.2rem 5rem}
+            a{color:#58a6ff}header a{color:#7ee787;text-decoration:none;font-weight:650}
+            nav{padding:.6rem 0}nav a{margin-right:1.2rem}
+            h2{border-bottom:1px solid #30363d;padding-top:1rem;padding-bottom:.4rem}
+            pre{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:1rem;overflow:auto}
+            code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+            :not(pre)>code{background:#21262d;padding:.1rem .3rem;border-radius:4px}
+            table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto}
+            th,td{border:1px solid #30363d;padding:.5rem .7rem;text-align:left}
+            th{background:#21262d}blockquote{border-left:4px solid #58a6ff;margin-left:0;padding:.2rem 1rem;color:#b1bac4}
+          '''
+          for source, target, title in pages:
+              content = Path(source).read_text(encoding='utf-8')
+              body = markdown.markdown(content, extensions=['fenced_code', 'tables', 'toc', 'sane_lists'])
+              # Fix relative README references to match generated HTML paths.
+              body = body.replace('href="aws/README.md"', 'href="aws/README.html"')
+              body = body.replace('href="gcp/README.md"', 'href="gcp/README.html"')
+              body = body.replace('href="../README.md"', 'href="../index.html"')
+              nav = '''<nav><a href="/ccsp/">Single-cloud AWS</a><a href="/ccsp/multi-cloud/">Multi-cloud overview</a><a href="/ccsp/multi-cloud/aws/README.html">AWS</a><a href="/ccsp/multi-cloud/gcp/README.html">GCP</a></nav>'''
+              html = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                      '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                      '<title>' + title + '</title><style>' + css + '</style></head><body>'
+                      '<header><a href="https://github.com/BalericaAI/ccsp">BalericaAI / CCSP</a>'
+                      + nav + '</header><main>' + body + '</main></body></html>')
+              Path(target).write_text(html, encoding='utf-8')
           Path('_site/.nojekyll').touch()
           PY
 
