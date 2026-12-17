@@ -1,0 +1,184 @@
+# Rendered by Terraform into gs://<bucket>/config/compose.yaml.
+# Mirrors Greenbone's community compose file (feed release 24.10 layout,
+# openvasd in Notus mode) minus the web UI, plus the runner.
+name: openvas
+
+x-feed: &feed
+  restart: "no"
+
+services:
+  vulnerability-tests:
+    <<: *feed
+    image: registry.community.greenbone.net/community/vulnerability-tests
+    environment:
+      FEED_RELEASE: "${feed_release}"
+    volumes: [vt_data_vol:/mnt]
+
+  notus-data:
+    <<: *feed
+    image: registry.community.greenbone.net/community/notus-data
+    volumes: [notus_data_vol:/mnt]
+
+  scap-data:
+    <<: *feed
+    image: registry.community.greenbone.net/community/scap-data
+    volumes: [scap_data_vol:/mnt]
+
+  cert-bund-data:
+    <<: *feed
+    image: registry.community.greenbone.net/community/cert-bund-data
+    volumes: [cert_data_vol:/mnt]
+
+  dfn-cert-data:
+    <<: *feed
+    image: registry.community.greenbone.net/community/dfn-cert-data
+    volumes: [cert_data_vol:/mnt]
+    depends_on:
+      cert-bund-data: { condition: service_completed_successfully }
+
+  data-objects:
+    <<: *feed
+    image: registry.community.greenbone.net/community/data-objects
+    environment:
+      FEED_RELEASE: "${feed_release}"
+    volumes: [data_objects_vol:/mnt]
+
+  report-formats:
+    <<: *feed
+    image: registry.community.greenbone.net/community/report-formats
+    environment:
+      FEED_RELEASE: "${feed_release}"
+    volumes: [data_objects_vol:/mnt]
+    depends_on:
+      data-objects: { condition: service_completed_successfully }
+
+  gpg-data:
+    <<: *feed
+    image: registry.community.greenbone.net/community/gpg-data
+    volumes: [gpg_data_vol:/mnt]
+
+  redis-server:
+    image: registry.community.greenbone.net/community/redis-server
+    restart: on-failure
+    volumes: [redis_socket_vol:/run/redis/]
+
+  pg-gvm:
+    image: registry.community.greenbone.net/community/pg-gvm:${gb_tag}
+    restart: on-failure
+    volumes:
+      - psql_data_vol:/var/lib/postgresql
+      - psql_socket_vol:/var/run/postgresql
+
+  gvmd:
+    image: registry.community.greenbone.net/community/gvmd:${gb_tag}
+    restart: on-failure
+    volumes:
+      - gvmd_data_vol:/var/lib/gvm
+      - scap_data_vol:/var/lib/gvm/scap-data/
+      - cert_data_vol:/var/lib/gvm/cert-data
+      - data_objects_vol:/var/lib/gvm/data-objects/gvmd
+      - vt_data_vol:/var/lib/openvas/plugins
+      - psql_data_vol:/var/lib/postgresql
+      - gvmd_socket_vol:/run/gvmd
+      - ospd_openvas_socket_vol:/run/ospd
+      - psql_socket_vol:/var/run/postgresql
+    depends_on:
+      pg-gvm: { condition: service_started }
+      scap-data: { condition: service_completed_successfully }
+      cert-bund-data: { condition: service_completed_successfully }
+      dfn-cert-data: { condition: service_completed_successfully }
+      data-objects: { condition: service_completed_successfully }
+      report-formats: { condition: service_completed_successfully }
+      vulnerability-tests: { condition: service_completed_successfully }
+
+  configure-openvas:
+    image: registry.community.greenbone.net/community/openvas-scanner:${gb_tag}
+    restart: "no"
+    volumes:
+      - openvas_data_vol:/mnt
+      - openvas_log_data_vol:/var/log/openvas
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf "table_driven_lsc = yes\nopenvasd_server = http://openvasd:80\n" > /mnt/openvas.conf
+        sed "s/127/128/" /etc/openvas/openvas_log.conf | sed 's/gvm,/gvm,openvas/' > /mnt/openvas_log.conf
+        chmod 644 /mnt/openvas.conf /mnt/openvas_log.conf
+        touch /var/log/openvas/openvas.log && chmod 666 /var/log/openvas/openvas.log
+
+  openvasd:
+    image: registry.community.greenbone.net/community/openvas-scanner:${gb_tag}
+    restart: on-failure
+    environment:
+      OPENVASD_MODE: service_notus
+      GNUPGHOME: /etc/openvas/gnupg
+      LISTENING: 0.0.0.0:80
+    volumes:
+      - openvas_data_vol:/etc/openvas
+      - openvas_log_data_vol:/var/log/openvas
+      - gpg_data_vol:/etc/openvas/gnupg
+      - notus_data_vol:/var/lib/notus
+    depends_on:
+      vulnerability-tests: { condition: service_completed_successfully }
+      configure-openvas: { condition: service_completed_successfully }
+      gpg-data: { condition: service_completed_successfully }
+      notus-data: { condition: service_completed_successfully }
+
+  ospd-openvas:
+    image: registry.community.greenbone.net/community/ospd-openvas:${gb_tag}
+    restart: on-failure
+    hostname: ospd-openvas.local
+    # Exactly what upstream asks for; no privileged mode needed on a plain Docker host.
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: [seccomp=unconfined, apparmor=unconfined]
+    command:
+      - ospd-openvas
+      - -f
+      - --config
+      - /etc/gvm/ospd-openvas.conf
+      - --notus-feed-dir
+      - /var/lib/notus/advisories
+      - -m
+      - "666"
+    volumes:
+      - gpg_data_vol:/etc/openvas/gnupg
+      - vt_data_vol:/var/lib/openvas/plugins
+      - notus_data_vol:/var/lib/notus
+      - ospd_openvas_socket_vol:/run/ospd
+      - redis_socket_vol:/run/redis/
+      - openvas_data_vol:/etc/openvas/
+      - openvas_log_data_vol:/var/log/openvas
+    depends_on:
+      redis-server: { condition: service_started }
+      gpg-data: { condition: service_completed_successfully }
+      vulnerability-tests: { condition: service_completed_successfully }
+      notus-data: { condition: service_completed_successfully }
+      configure-openvas: { condition: service_completed_successfully }
+
+  runner:
+    image: ${runner_image}
+    restart: "no"
+    stop_grace_period: 15m
+    # Later files override earlier ones: Terraform defaults < MCP request < per-VM paths.
+    env_file: [defaults.env, request.env, instance.env]
+    volumes: [gvmd_socket_vol:/run/gvmd]
+    depends_on:
+      gvmd: { condition: service_started }
+      ospd-openvas: { condition: service_started }
+      openvasd: { condition: service_started }
+
+volumes:
+  gpg_data_vol:
+  scap_data_vol:
+  cert_data_vol:
+  data_objects_vol:
+  gvmd_data_vol:
+  psql_data_vol:
+  vt_data_vol:
+  notus_data_vol:
+  psql_socket_vol:
+  gvmd_socket_vol:
+  ospd_openvas_socket_vol:
+  redis_socket_vol:
+  openvas_data_vol:
+  openvas_log_data_vol:
