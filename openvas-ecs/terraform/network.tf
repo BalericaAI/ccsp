@@ -34,3 +34,22 @@ resource "aws_vpc_security_group_egress_rule" "scanner_all" {
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }
+
+# Optional S3 gateway endpoint. With the scan task in a public subnet but no
+# NAT gateway, the task ENI has no route to the internet, so the runner's
+# report upload would fail. A (free) S3 gateway endpoint gives it a private
+# route to S3. Only created when create_s3_gateway_endpoint = true.
+data "aws_route_tables" "vpc" {
+  count  = var.create_s3_gateway_endpoint ? 1 : 0
+  vpc_id = var.vpc_id
+}
+
+resource "aws_vpc_endpoint" "s3" {
+  count             = var.create_s3_gateway_endpoint ? 1 : 0
+  vpc_id            = var.vpc_id
+  service_name      = "com.amazonaws.${local.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = data.aws_route_tables.vpc[0].ids
+
+  tags = { Name = "${var.name_prefix}-s3" }
+}

@@ -1,0 +1,120 @@
+name: openvas-ci
+
+# Runs on pull requests that touch openvas-ecs/. Lint + tests, both image
+# builds, and a read-only `terraform plan` using the plan role.
+
+on:
+  pull_request:
+    paths:
+      - 'openvas-ecs/**'
+      - '.github/workflows/openvas-ci.yml'
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Lint & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        working-directory: openvas-ecs/mcp_server
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Ruff
+        working-directory: openvas-ecs/mcp_server
+        run: ruff check .
+      - name: Pytest
+        working-directory: openvas-ecs/mcp_server
+        run: pytest -q
+
+  images:
+    name: Build images (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build runner image
+        run: docker build -t openvas-runner:ci openvas-ecs/runner
+      - name: Build mcp image
+        run: docker build -t openvas-mcp:ci openvas-ecs/mcp_server
+
+  terraform:
+    name: fmt / validate / plan
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (plan role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+
+      - name: Format check
+        working-directory: openvas-ecs/terraform
+        run: terraform fmt -check -recursive
+
+      - name: Write tfvars from repo variable
+        working-directory: openvas-ecs/terraform
+        env:
+          TFVARS: ${{ vars.TFVARS }}
+        run: printf '%s' "$TFVARS" > pipeline.auto.tfvars
+
+      - name: Terraform init
+        working-directory: openvas-ecs/terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="region=${{ vars.AWS_REGION }}"
+
+      - name: Terraform validate
+        working-directory: openvas-ecs/terraform
+        run: terraform validate
+
+      - name: Terraform plan (read-only role)
+        working-directory: openvas-ecs/terraform
+        run: |
+          terraform plan -input=false -no-color \
+            -var "runner_image_tag=ci" \
+            -var "mcp_image_tag=ci" | tee plan.txt
+
+      - name: Post plan as PR comment
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '### Terraform plan\n```\n';
+            try {
+              let plan = fs.readFileSync('openvas-ecs/terraform/plan.txt', 'utf8');
+              if (plan.length > 60000) plan = plan.slice(-60000);
+              body += plan;
+            } catch (e) {
+              body += 'plan output unavailable: ' + e.message;
+            }
+            body += '\n```';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

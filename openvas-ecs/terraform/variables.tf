@@ -229,3 +229,19 @@ variable "max_target_addresses" {
   type        = number
   default     = 262144
 }
+
+############################
+# Networking mode (set true when running in public subnets without NAT)
+############################
+
+variable "mcp_assign_public_ip" {
+  description = "Assign a public IP to the MCP Fargate task. Required when it runs in public subnets with no NAT gateway (e.g. the default VPC), so it can reach ECR/AWS APIs over the internet gateway."
+  type        = bool
+  default     = false
+}
+
+variable "create_s3_gateway_endpoint" {
+  description = "Create an S3 gateway VPC endpoint so the scan task ENI can upload reports to S3 without a NAT gateway. Useful when running in public subnets without NAT."
+  type        = bool
+  default     = false
+}

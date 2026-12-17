@@ -297,7 +297,7 @@ resource "aws_ecs_service" "mcp" {
   network_configuration {
     subnets          = var.subnet_ids
     security_groups  = [aws_security_group.mcp.id]
-    assign_public_ip = false
+    assign_public_ip = var.mcp_assign_public_ip
   }
 
   load_balancer {

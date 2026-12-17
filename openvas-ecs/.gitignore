@@ -1,0 +1,21 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+# Local tfvars may contain environment-specific IDs; the pipeline uses the TFVARS repo variable.
+terraform/*.tfvars
+!terraform/*.tfvars.example
+
+# Secrets / local cert material
+*.pem
+*.key
+mcp-selfsigned.*
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
