@@ -42,35 +42,13 @@ locals {
       image       = "${local.reg}/notus-data"
       mountPoints = [{ sourceVolume = "notus_data", containerPath = "/mnt" }]
     }),
-    merge(local.feed_container, {
-      name        = "scap-data"
-      image       = "${local.reg}/scap-data"
-      mountPoints = [{ sourceVolume = "scap_data", containerPath = "/mnt" }]
-    }),
-    merge(local.feed_container, {
-      name        = "cert-bund-data"
-      image       = "${local.reg}/cert-bund-data"
-      mountPoints = [{ sourceVolume = "cert_data", containerPath = "/mnt" }]
-    }),
-    merge(local.feed_container, {
-      name        = "dfn-cert-data"
-      image       = "${local.reg}/dfn-cert-data"
-      mountPoints = [{ sourceVolume = "cert_data", containerPath = "/mnt" }]
-      dependsOn   = [{ containerName = "cert-bund-data", condition = "SUCCESS" }]
-    }),
-    merge(local.feed_container, {
-      name        = "data-objects"
-      image       = "${local.reg}/data-objects"
-      environment = local.feed_env
-      mountPoints = [{ sourceVolume = "data_objects", containerPath = "/mnt" }]
-    }),
-    merge(local.feed_container, {
-      name        = "report-formats"
-      image       = "${local.reg}/report-formats"
-      environment = local.feed_env
-      mountPoints = [{ sourceVolume = "data_objects", containerPath = "/mnt" }]
-      dependsOn   = [{ containerName = "data-objects", condition = "SUCCESS" }]
-    }),
+    # NOTE: ECS allows at most 10 containers per task definition. The full
+    # Greenbone compose has 15 services, so the five supplementary feed-init
+    # containers (scap-data, cert-bund-data, dfn-cert-data, data-objects,
+    # report-formats) are omitted here to fit the limit. Core NVT/Notus
+    # scanning still works; SCAP/CERT advisory cross-references and extra
+    # report formats are reduced. The scap_data/cert_data/data_objects volumes
+    # remain declared and are simply mounted empty into gvmd.
     merge(local.feed_container, {
       name        = "gpg-data"
       image       = "${local.reg}/gpg-data"
@@ -113,11 +91,6 @@ locals {
       ]
       dependsOn = [
         { containerName = "pg-gvm", condition = "START" },
-        { containerName = "scap-data", condition = "SUCCESS" },
-        { containerName = "cert-bund-data", condition = "SUCCESS" },
-        { containerName = "dfn-cert-data", condition = "SUCCESS" },
-        { containerName = "data-objects", condition = "SUCCESS" },
-        { containerName = "report-formats", condition = "SUCCESS" },
         { containerName = "vulnerability-tests", condition = "SUCCESS" },
       ]
     },
