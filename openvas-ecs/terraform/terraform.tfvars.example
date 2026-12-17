@@ -1,0 +1,23 @@
+# In CI this whole file lives in the GitHub repository variable TFVARS.
+# runner_image_tag / mcp_image_tag are supplied by the pipeline (git SHA).
+
+aws_region = "us-east-1"
+vpc_id     = "vpc-0123456789abcdef0"
+subnet_ids = ["subnet-0aaa...", "subnet-0bbb..."] # private, with NAT
+
+# Scheduled scan + default targets for MCP-initiated scans
+scan_targets       = ["10.10.0.0/16", "10.20.0.0/16"]
+scan_exclude_hosts = []
+
+# Ranges MCP users may scan (defaults to scan_targets)
+# allowed_target_cidrs = ["10.10.0.0/16", "10.20.0.0/16", "10.30.0.0/16"]
+
+schedule_expression = "cron(0 2 1 * ? *)"
+schedule_timezone   = "America/Chicago"
+
+# MCP endpoint
+public_subnet_ids   = ["subnet-0ccc...", "subnet-0ddd..."]
+mcp_domain_name     = "openvas-mcp.example.com"
+mcp_certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/..."
+route53_zone_id     = "" # set to create the DNS record automatically
+mcp_allowed_cidrs   = ["203.0.113.10/32"] # where your Claude Code users connect from

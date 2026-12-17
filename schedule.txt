@@ -1,0 +1,480 @@
+DOMAIN BREAKDOWN (ISC2 official)
+
+Cloud Concepts, Architecture & Design (17%)
+Cloud Data Security (20%)
+Cloud Platform & Infrastructure Security (17%)
+Cloud Application Security (17%)
+Cloud Security Operations (16%)
+Legal, Risk & Compliance (13%)
+
+CCSP Weekly Spine → AWS Security Specialty → GCP Security Engineer
+
+CCSP-D# = CCSP Domain #
+AWS-SS = AWS Security Specialty domains
+GCP-SE = GCP Security Engineer domains
+
+WEEK 0 – Cloud Definitions & Responsibility (Pre-class)
+
+Quick Reference (for teachers & students)
+Core AWS Security Docs
+Introduction to AWS Security (whitepaper) https://docs.aws.amazon.com/whitepapers/latest/introduction-aws-security/security-guidance.html
+AWS Security Specialty Exam Guide https://d1.awsstatic.com/training-and-certification/docs-security-spec/AWS-Certified-Security-Specialty_Exam-Guide.pdf
+
+Core GCP Security Docs
+GCP Security Overview Whitepaper  https://docs.cloud.google.com/docs/security/overview/whitepaper
+Google Cloud Security Foundations Guide (blueprint)  https://services.google.com/fh/files/misc/google-cloud-security-foundations-guide.pdf
+GCP Security Best Practices Center  https://cloud.google.com/security/best-practices?utm_source=chatgpt.com&hl=en
+GCP Security Docs (portal) https://docs.cloud.google.com/docs/security
+
+CCSP
+Domain 1 (Foundations)
+
+AWS-SS
+✔ Shared Responsibility Model
+✔ Security responsibility by service type
+
+GCP-SE
+✔ Shared responsibility
+✔ Cloud resource hierarchy
+
+White Papers:
+AWS
+AWS Security Overview (security features & guiding practices)
+https://aws.amazon.com/security/
+
+GCP
+Google Cloud Security Best Practices Center (guides, blueprints)
+https://cloud.google.com/security/best-practices
+
+NIST
+NIST SP 800-145 – The NIST Definition of Cloud Computing
+
+Why:
+This is the source of truth behind half of CCSP Domain 1.
+ISC2 won’t say “NIST says…”, but they test this exact framing.
+
+👉 Read sections:
+
+Essential Characteristics
+Service Models
+Deployment Models
+
+Weeks 1–2 — Cloud Concepts, Architecture & Design
+
+CCSP
+Domain 1: Cloud Concepts, Architecture & Design
+
+AWS-SS
+✔ Security architecture design
+✔ Multi-account strategies
+✔ Trust boundaries
+
+GCP-SE
+✔ Organization / Folder / Project model
+✔ Design secure cloud architectures
+
+Topics
+Cloud characteristics (NIST)
+Shared Responsibility Model (THIS WILL BE TESTED)
+Deployment models (IaaS/PaaS/SaaS)
+Multi-tenancy risks
+Reference architectures
+
+Instructor emphasis
+How ISC2 frames responsibility, not technology
+Where candidates confuse AWS reality vs exam theory
+
+Homework
+Read Domain 1
+30–40 practice questions
+
+Whitepapers:
+AWS
+AWS Whitepaper: Introduction to AWS Security – foundational security concepts and responsibility models
+https://docs.aws.amazon.com/whitepapers/latest/introduction-aws-security/security-guidance.html
+ 
+GCP
+Google Cloud Security Overview whitepaper (shared responsibility + controls)
+https://docs.cloud.google.com/docs/security/overview/whitepaper
+
+NIST
+SP 800-145 (again, lightly)
+SP 800-146 – Cloud Computing Synopsis and Recommendations
+
+Focus on:
+Cloud risks vs traditional IT
+Roles and responsibilities
+Security implications of service models
+
+Why CCSP cares:
+This is where shared responsibility logic is born.
+
+
+Weeks 3–6 — Cloud Data Security
+CCSP
+(Domain 2 – Cloud Data Security-biggest domain, highest ROI)
+
+AWS-SS
+✔ Data classification
+✔ Encryption strategy
+✔ Data protection mechanisms
+✔ KMS, CloudHSM
+✔ BYOK / CMK / envelope encryption
+✔ Key ownership models
+
+GCP-SE
+✔ Data classification
+✔ Data protection lifecycle
+✔ Cloud KMS
+✔ CMEK / CSEK
+✔ External key management
+
+High-yield overlap
+Data ownership vs custody
+Residency vs sovereignty
+
+Topics
+Data lifecycle (create → destroy)
+Data classification
+Encryption (at rest / in transit / in use)
+Key management (HSM, BYOK, HYOK)
+Tokenization vs masking
+Backup & retention
+
+Homework
+Read Domain 2
+Weekly practice questions (40–50)
+
+Whitepapers
+AWS
+AWS Certified Security Specialty Official Exam Guide (includes data classification & protection expectations)
+https://d1.awsstatic.com/training-and-certification/docs-security-spec/AWS-Certified-Security-Specialty_Exam-Guide.pdf
+AWS Key Management Best Practices (often referenced in AWS docs and exam guide)
+(Referenced in AWS study guides including the Security Specialty exam guide above.
+
+GCP
+Google Cloud Security Foundations Guide (enterprise security blueprint)
+https://services.google.com/fh/files/misc/google-cloud-security-foundations-guide.pdf
+GCP documentation on Cloud KMS & External Key Manager (see Cloud security docs)
+https://docs.cloud.google.com/docs/security
+
+NIST
+SP 800-60 Vol. 1 – Guide for Mapping Types of Information
+SP 800-53 Rev. 5 (skim) – Data-related controls
+
+Focus on:
+Data categorization
+Impact levels (low / moderate / high)
+Why classification drives controls
+
+Why CCSP cares:
+Data ownership vs custody is the exam’s favorite trap.
+
+SP 800-57 Part 1 – Key Management
+SP 800-175B – Crypto Mechanisms
+
+Focus on:
+Key ownership
+Key lifecycle
+Separation of duties
+
+Why CCSP cares:
+CCSP doesn’t ask how to encrypt — it asks who controls the keys.
+
+Weeks 7–9 — IAM, Cloud Platform & Infrastructure Security
+
+CCSP
+Domain 3: IAM, Platform & Infrastructure Security
+
+AWS-SS
+✔ Compute isolation
+✔ Hypervisor responsibility
+✔ Network segmentation
+✔ IAM policies
+✔ Trust policies
+✔ Identity federation
+
+GCP-SE
+✔ Secure compute
+✔ Network isolation
+✔ Shared infrastructure risks
+✔ IAM roles
+✔ Service accounts
+✔ Identity-aware proxy concepts
+
+Topics
+Hypervisor risks
+VM isolation
+Container basics (not Kubernetes deep dive)
+Network segmentation
+Identity & access at platform level
+Physical vs logical security
+
+Instructor emphasis
+Cloud changes who does what, not what must be done
+Where exam assumes “provider responsibility”
+
+Homework
+Read Domain 3
+30–40 questions
+
+Whitepapers
+AWS
+AWS Well-Architected Framework – Security Pillar
+(Part of AWS Security documentation, foundational to how secure architectures are assessed.) 
+AWS Documentation
+AWS Security Documentation including IAM and federation guidance
+https://docs.aws.amazon.com/security/
+
+GCP
+Google Cloud Security Foundations Guide (focus on infrastructure security patterns)
+https://services.google.com/fh/files/misc/google-cloud-security-foundations-guide.pdf
+GCP security doc on IAM & access management features
+https://docs.cloud.google.com/docs/security
+
+NIST
+SP 800-125 – Security for Virtualization
+SP 800-190 – Application Container Security Guide
+
+Focus on:
+Isolation assumptions
+Hypervisor risks
+Shared infrastructure concerns
+
+Why CCSP cares:
+This explains why provider responsibility ≠ customer responsibility.
+
+SP 800-207 – Zero Trust Architecture
+
+Focus on:
+Identity-centric security
+Least privilege
+Trust boundaries
+
+Why CCSP cares:
+This maps directly to modern cloud IAM thinking without vendor bias.
+
+Weeks 10–12 — Cloud Application Security, APIs & Integration Risk
+CCSP
+Domain 4: Cloud Application Security
+
+AWS-SS
+✔ Secure CI/CD
+✔ API security
+✔ Application-layer threats
+✔ API Gateway security
+✔ Authorization models
+
+GCP-SE
+✔ Secure application pipelines
+✔ API protection
+✔ DevSecOps controls
+✔ API management security
+✔ IAM for services
+
+Topics
+Secure SDLC in the cloud
+DevOps vs DevSecOps
+APIs (huge exam topic)
+IAM integration
+OWASP relevance
+CI/CD risks
+
+Instructor emphasis
+CCSP ≠ developer exam
+Focus on governance and control, not coding
+
+Homework
+Read Domain 4
+Practice questions + review wrong answers
+
+Whitepapers
+AWS
+AWS Whitepapers on API Security (in the Security Specialty recommended set — e.g., API Gateway security practices mentioned in AWS community exam guides) 
+AWS Security Documentation (application integration & secure API patterns)
+https://docs.aws.amazon.com/security/
+
+GCP
+GCP security docs covering workload protection & secure deployment
+https://docs.cloud.google.com/docs/security
+GCP Security Docs covering network & access controls (IAM + API Security interfaces)
+https://docs.cloud.google.com/docs/security
+
+NST
+SP 800-218 – Secure Software Development Framework (SSDF)
+SP 800-204 – Microservices Security
+
+Focus on:
+Secure SDLC responsibilities
+DevSecOps concepts
+API risk
+
+Why CCSP cares:
+CCSP tests governance, not coding.
+
+SP 800-95 – Guide to Secure Web Services
+
+Focus on:
+Authentication
+Authorization
+Data exposure risks
+
+Weeks 13–15 — Cloud Security Operations, Logging, Monitoring, Forensics
+CCSP
+Domain 5: Cloud Security Operations
+
+AWS-SS
+✔ Incident response
+✔ Monitoring & alerting
+✔ CloudTrail logic
+✔ Log integrity
+✔ Monitoring design
+
+GCP-SE
+✔ Incident response
+✔ Logging & monitoring
+✔ Cloud-native forensics limits
+✔ Log ownership
+✔ Evidence handling
+
+Topics
+Logging & monitoring
+Incident response in cloud
+Forensics challenges
+Business continuity / DR
+Vendor lock-in risks
+SLA management
+
+Instructor emphasis
+Cloud IR ≠ on-prem IR
+Evidence handling & chain of custody (exam loves this)
+
+Homework
+Read Domain 5
+30–40 questions
+
+Whitepaper
+AWS
+AWS Security Incident Response guidance (referenced in AWS Security Specialty best resources) 
+AWS documentation on CloudTrail, CloudWatch Logging/Monitoring (core to security ops)
+(Part of AWS Security docs)
+
+GCP
+GCP Security Command Center + logging & monitoring best practices (from security docs)
+https://docs.cloud.google.com/docs/security
+GCP Logging & Monitoring guidance (Cloud Logging)
+https://docs.cloud.google.com/docs/security
+
+NIST
+SP 800-61 Rev. 2 – Computer Security Incident Handling Guide
+
+Focus on:
+IR phases
+Cloud complications
+Coordination challenges
+
+Why CCSP cares:
+Cloud IR ≠ on-prem IR — and they test that distinction.
+
+SP 800-92 – Guide to Computer Security Log Management
+SP 800-86 – Integrating Forensics
+
+Focus on:
+Evidence handling
+Log ownership
+Forensic limitations in cloud
+
+
+Weeks 16–17 — Legal, Risk & Compliance
+CCSP
+Domain 6: Legal, Risk & Compliance
+
+AWS-SS
+✔ Governance & compliance
+✔ Audit responsibility
+✔ Risk ownership
+
+GCP-SE
+✔ Regulatory compliance
+✔ Risk management
+✔ Audit models
+
+Topics
+Contracts & SLAs
+Jurisdiction issues
+Privacy laws (GDPR-style thinking)
+eDiscovery
+Risk assessment
+Audit responsibilities
+
+Instructor emphasis
+This is ISSAP territory
+Always ask: who is accountable?
+
+Homework
+Read Domain 6
+40–50 questions
+
+Whitepapers
+AWS
+AWS Security Documentation + compliance resources (AWS compliance whitepapers)
+
+GCP
+Google Cloud compliance & risk docs via GCP security overview
+https://docs.cloud.google.com/docs/security/overview/whitepaper
+
+NIST
+SP 800-30 Rev. 1 – Risk Assessment
+SP 800-37 Rev. 2 – Risk Management Framework (RMF)
+
+Focus on:
+Risk ownership
+Authorization
+Accountability
+
+Why CCSP cares:
+This is where ISSAP logic dominates.
+
+Revisit:
+SP 800-145
+SP 800-53 (control families overview)
+SP 800-61
+
+Goal:
+Reinforce responsibility mapping, not details.
+
+Weeks 18–19 — Full Review & Weakness Attack
+(This is where you earn the pass)
+
+Class structure
+Week 18: Domains 1–3 review
+Week 19: Domains 4–6 review
+
+CCSP
+All domains
+
+AWS-SS
+✔ Scenario-based reasoning
+✔ Responsibility mapping
+
+GCP-SE
+✔ Architecture + risk tradeoffs
+
+Whitepapers
+AWS
+AWS Well-Architected Security Pillar Review
+(Revisit whitepaper + reference docs) 
+AWS Certified Security Specialty exam prep (official guide & practice resources)
+https://aws.amazon.com/certification/certified-security-specialty/
+
+GCP
+GCP Enterprise Security Foundations Guide (review sections relevant to weaknesses)
+https://services.google.com/fh/files/misc/google-cloud-security-foundations-guide.pdf
+GCP Security whitepapers & best practices (Google Cloud Whitepapers index — filter for security)
+https://cloud.google.com/whitepapers
+
+Activities
+Identify weak domains
+Explain why wrong answers are wrong
+Drill shared responsibility questions
+

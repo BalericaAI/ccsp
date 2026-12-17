@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# scanctl - operate the OpenVAS ECS scanner from the command line.
+#
+# Reads everything it needs from `terraform output`, so run it from anywhere
+# with TF_DIR pointing at the terraform/ directory (defaults to ./terraform
+# next to this script).
+#
+# This is the admin CLI (needs AWS credentials). Everyday users go through
+# the MCP server from Claude Code instead and need no AWS access.
+#
+# Requires: aws CLI v2, jq, terraform, openssl;
+#           session-manager-plugin for `exec` / `gvm`.
+# Images are built and pushed by the GitHub deploy pipeline, not by this script.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TF_DIR="${TF_DIR:-$SCRIPT_DIR/terraform}"
+
+die() { echo "error: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required"; }
+
+load_outputs() {
+  need terraform; need jq; need aws
+  local out
+  out="$(terraform -chdir="$TF_DIR" output -json)" || die "terraform output failed in $TF_DIR"
+  REGION=$(jq -r .region.value <<<"$out")
+  CLUSTER=$(jq -r .cluster_name.value <<<"$out")
+  CP=$(jq -r .capacity_provider.value <<<"$out")
+  FAMILY=$(jq -r .task_definition_family.value <<<"$out")
+  SUBNETS=$(jq -r '.subnet_ids.value | join(",")' <<<"$out")
+  SG=$(jq -r .scanner_security_group_id.value <<<"$out")
+  BUCKET=$(jq -r .report_bucket.value <<<"$out")
+  LOG_GROUP=$(jq -r .log_group.value <<<"$out")
+  MCP_URL=$(jq -r .mcp_url.value <<<"$out")
+  TOKEN_SECRET=$(jq -r .mcp_token_secret_id.value <<<"$out")
+  export AWS_REGION="$REGION"
+}
+
+latest_task() {
+  aws ecs list-tasks --cluster "$CLUSTER" --family "$FAMILY" \
+    --query 'taskArns[0]' --output text | grep -v '^None$' || true
+}
+
+resolve_task() {
+  local t="${1:-}"
+  [[ -n "$t" ]] || t="$(latest_task)"
+  [[ -n "$t" ]] || die "no running scan task"
+  echo "$t"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: scanctl <command> [args]
+
+  run [TARGET ...]          Start a scan now. Targets override the configured list
+                              e.g. scanctl run 10.10.5.0/24 10.10.9.17
+  status [TASK]             Show running scan tasks, or details for one
+  logs [-f] [CONTAINER]     Tail logs (default container: runner)
+  exec [TASK]               Interactive shell in the runner container (ECS Exec)
+  gvm '<gmp-xml>' [TASK]    Run a raw GMP command against gvmd via gvm-cli
+                              e.g. scanctl gvm '<get_tasks/>'
+  stop [TASK]               Stop a scan; the runner uploads a partial report (up to 15 min)
+  reports [YYYY/MM]         List report runs in S3
+  fetch RUN_ID [DIR]        Download one run (default: ~/Desktop/OpenVAS-Reports/RUN_ID)
+                              e.g. scanctl fetch 20261201T080000Z
+  sync-desktop [DIR]        Mirror every report to ~/Desktop/OpenVAS-Reports (only new files)
+
+  mcp-user add NAME [viewer|operator]   Create an MCP user; prints their token ONCE
+  mcp-user remove NAME                  Revoke a user (takes effect within ~60 s)
+  mcp-user list                         Show users and roles
+  schedule on|off           Enable or disable the recurring schedule
+EOF
+}
+
+cmd_run() {
+  local who targets="" overrides
+  who="$(whoami)@cli"
+  if (( $# > 0 )); then
+    targets="$(IFS=,; echo "$*")"
+    echo "targets override: $targets"
+  fi
+  overrides=$(jq -cn --arg t "$targets" --arg w "$who" '
+    {containerOverrides:[{name:"runner",environment:(
+      [{name:"REQUESTED_BY",value:$w},{name:"SCAN_NAME",value:"adhoc"}]
+      + (if $t == "" then [] else [{name:"TARGETS",value:$t}] end))}]}')
+
+  local arn
+  arn=$(aws ecs run-task \
+    --cluster "$CLUSTER" \
+    --task-definition "$FAMILY" \
+    --capacity-provider-strategy "capacityProvider=$CP,weight=1,base=1" \
+    --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}" \
+    --enable-execute-command \
+    --propagate-tags TASK_DEFINITION \
+    --overrides "$overrides" \
+    --query 'tasks[0].taskArn' --output text)
+  [[ "$arn" != "None" && -n "$arn" ]] || die "run-task returned no task (check 'aws ecs run-task' failures)"
+  echo "started $arn"
+  echo "an instance is being launched; expect a few minutes in PROVISIONING, then 1-3h of feed loading before scanning starts."
+  echo "follow along: scanctl logs -f"
+}
+
+cmd_status() {
+  if [[ -n "${1:-}" ]]; then
+    aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$1" \
+      --query 'tasks[0].{status:lastStatus,desired:desiredStatus,started:startedAt,stopped:stoppedReason,containers:containers[].{name:name,status:lastStatus,exit:exitCode}}' \
+      --output table
+    return
+  fi
+  local tasks
+  tasks=$(aws ecs list-tasks --cluster "$CLUSTER" --family "$FAMILY" --query 'taskArns' --output text)
+  if [[ -z "$tasks" || "$tasks" == "None" ]]; then
+    echo "no running scan tasks"
+    return
+  fi
+  # shellcheck disable=SC2086
+  aws ecs describe-tasks --cluster "$CLUSTER" --tasks $tasks \
+    --query 'tasks[].{task:taskArn,status:lastStatus,started:startedAt}' --output table
+}
+
+cmd_logs() {
+  local follow=() container="runner"
+  for a in "$@"; do
+    case "$a" in
+      -f|--follow) follow=(--follow) ;;
+      *) container="$a" ;;
+    esac
+  done
+  aws logs tail "$LOG_GROUP" --log-stream-name-prefix "$container/" --since 24h --format short "${follow[@]}"
+}
+
+cmd_exec() {
+  local task; task="$(resolve_task "${1:-}")"
+  aws ecs execute-command --cluster "$CLUSTER" --task "$task" --container runner \
+    --interactive --command "/bin/sh"
+}
+
+cmd_gvm() {
+  [[ -n "${1:-}" ]] || die "usage: scanctl gvm '<get_tasks/>' [TASK]"
+  local xml="$1" task; task="$(resolve_task "${2:-}")"
+  # gvm-cli reads credentials from flags; GMP stays on the task-local socket.
+  aws ecs execute-command --cluster "$CLUSTER" --task "$task" --container runner \
+    --interactive \
+    --command "sh -c 'gvm-cli --gmp-username \"\$GVM_USERNAME\" --gmp-password \"\$GVM_PASSWORD\" socket --socketpath \"\$GVMD_SOCKET\" --pretty --xml \"$xml\"'"
+}
+
+cmd_stop() {
+  local task; task="$(resolve_task "${1:-}")"
+  aws ecs stop-task --cluster "$CLUSTER" --task "$task" --reason "stopped via scanctl" \
+    --query 'task.lastStatus' --output text
+}
+
+cmd_reports() {
+  local p="reports/${1:-}"
+  aws s3 ls "s3://$BUCKET/${p%/}/" --recursive | grep 'summary.json$' | awk '{print $1, $2, $4}' \
+    | sed 's#/summary.json$##' || echo "no reports yet"
+}
+
+DESKTOP_DIR="${OPENVAS_REPORT_DIR:-$HOME/Desktop/OpenVAS-Reports}"
+
+cmd_fetch() {
+  [[ -n "${1:-}" ]] || die "usage: scanctl fetch RUN_ID [DIR]   (see: scanctl reports)"
+  local run_id; run_id="$(basename "${1%/}")"
+  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "RUN_ID looks like 20261201T080000Z"
+  local dir="${2:-$DESKTOP_DIR/$run_id}"
+  aws s3 cp "s3://$BUCKET/reports/${run_id:0:4}/${run_id:4:2}/$run_id/" "$dir/" --recursive
+  echo "saved to $dir"
+  if [[ -f "$dir/summary.json" ]]; then
+    jq '{status, targets, result_count, results_by_threat, hosts_with_results}' "$dir/summary.json"
+  fi
+}
+
+cmd_sync_desktop() {
+  local dir="${1:-$DESKTOP_DIR}"
+  mkdir -p "$dir"
+  aws s3 sync "s3://$BUCKET/reports/" "$dir/" --only-show-errors
+  echo "reports mirrored to $dir"
+  echo "tip: run this from cron/launchd (e.g. daily) to have new reports appear automatically."
+}
+
+tokens_json() {
+  aws secretsmanager get-secret-value --secret-id "$TOKEN_SECRET" --query SecretString --output text 2>/dev/null \
+    || echo '{"users":{}}'
+}
+
+cmd_mcp_user() {
+  need openssl
+  local action="${1:-}" name="${2:-}" role="${3:-viewer}" current updated
+  case "$action" in
+    list)
+      tokens_json | jq -r '.users | to_entries[] | "\(.key)\t\(.value.role)\t\(.value.created // "")"' | column -t
+      ;;
+    add)
+      [[ "$name" =~ ^[A-Za-z0-9._@-]{1,64}$ ]] || die "NAME: 1-64 chars of letters, digits, . _ @ -"
+      [[ "$role" == viewer || "$role" == operator ]] || die "role must be viewer or operator"
+      current="$(tokens_json)"
+      jq -e --arg n "$name" '.users[$n]' <<<"$current" >/dev/null && die "user $name exists (remove first to rotate)"
+      local token hash
+      token="ovm_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+      hash="$(printf '%s' "$token" | openssl dgst -sha256 | awk '{print $NF}')"
+      updated=$(jq --arg n "$name" --arg h "$hash" --arg r "$role" --arg c "$(date -u +%FT%TZ)" \
+        '.users[$n] = {sha256:$h, role:$r, created:$c}' <<<"$current")
+      aws secretsmanager put-secret-value --secret-id "$TOKEN_SECRET" --secret-string "$updated" >/dev/null
+      cat <<EOT
+
+User '$name' ($role) created. This token is shown ONCE. Send it to them over a secure channel.
+
+  $token
+
+They connect Claude Code with ONE of:
+
+  # (a) CLI, saved in their ~/.claude.json
+  claude mcp add --transport http --scope user openvas-aws $MCP_URL/mcp \\
+    --header "Authorization: Bearer $token"
+
+  # (b) the repo's .mcp.json (copy .mcp.json.example); the token stays in an env var
+  export OPENVAS_MCP_TOKEN='$token'
+
+EOT
+      ;;
+    remove)
+      [[ -n "$name" ]] || die "usage: scanctl mcp-user remove NAME"
+      current="$(tokens_json)"
+      jq -e --arg n "$name" '.users[$n]' <<<"$current" >/dev/null || die "no such user $name"
+      updated=$(jq --arg n "$name" 'del(.users[$n])' <<<"$current")
+      aws secretsmanager put-secret-value --secret-id "$TOKEN_SECRET" --secret-string "$updated" >/dev/null
+      echo "revoked $name (the server picks this up within about a minute)"
+      ;;
+    *) die "usage: scanctl mcp-user add NAME [viewer|operator] | remove NAME | list" ;;
+  esac
+}
+
+cmd_schedule() {
+  case "${1:-}" in
+    on)  terraform -chdir="$TF_DIR" apply -var schedule_enabled=true ;;
+    off) terraform -chdir="$TF_DIR" apply -var schedule_enabled=false ;;
+    *)   die "usage: scanctl schedule on|off" ;;
+  esac
+}
+
+main() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    ""|-h|--help|help) usage; exit 0 ;;
+  esac
+  load_outputs
+  case "$sub" in
+    run)      cmd_run "$@" ;;
+    status)   cmd_status "$@" ;;
+    logs)     cmd_logs "$@" ;;
+    exec)     cmd_exec "$@" ;;
+    gvm)      cmd_gvm "$@" ;;
+    stop)     cmd_stop "$@" ;;
+    reports)  cmd_reports "$@" ;;
+    fetch)    cmd_fetch "$@" ;;
+    sync-desktop) cmd_sync_desktop "$@" ;;
+    mcp-user) cmd_mcp_user "$@" ;;
+    schedule) cmd_schedule "$@" ;;
+    *) usage; exit 1 ;;
+  esac
+}
+
+main "$@"

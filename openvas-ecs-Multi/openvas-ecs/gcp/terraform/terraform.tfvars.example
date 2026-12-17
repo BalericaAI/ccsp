@@ -1,0 +1,23 @@
+# In CI this whole file lives in the GitHub repository variable GCP_TFVARS.
+# runner_image_tag / mcp_image_tag are supplied by the pipeline (git SHA).
+
+project_id = "my-openvas-project"
+region     = "us-central1"
+zone       = "us-central1-a"
+
+network    = "projects/my-openvas-project/global/networks/scanner-vpc"
+subnetwork = "projects/my-openvas-project/regions/us-central1/subnetworks/scanner"
+create_nat = true # set false if the subnet already has Cloud NAT
+
+scan_targets       = ["10.10.0.0/16", "10.20.0.0/16"]
+scan_exclude_hosts = []
+# allowed_target_cidrs = [...]   # ranges MCP users may scan; defaults to scan_targets
+
+schedule_cron     = "0 2 1 * *"
+schedule_timezone = "America/Chicago"
+
+# Optional HTTPS LB + Cloud Armor allowlist in front of the MCP server.
+# Leave mcp_domain_name empty to use the Cloud Run URL directly (token auth only).
+mcp_domain_name   = "openvas-mcp-gcp.example.com"
+mcp_allowed_cidrs = ["203.0.113.10/32"]
+dns_managed_zone  = "" # Cloud DNS zone name to create the A record automatically

@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# gcp/scanctl - admin CLI for the GCP deployment (needs gcloud credentials).
+# Everyday users go through the MCP server from Claude Code instead.
+#
+# Requires: gcloud, terraform, jq, openssl. Reads settings from `terraform output`
+# in TF_DIR (default: ./terraform next to this script).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TF_DIR="${TF_DIR:-$SCRIPT_DIR/terraform}"
+DESKTOP_DIR="${OPENVAS_REPORT_DIR:-$HOME/Desktop/OpenVAS-Reports}"
+
+die()  { echo "error: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required"; }
+
+load_outputs() {
+  need terraform; need jq; need gcloud
+  local out
+  out="$(terraform -chdir="$TF_DIR" output -json)" || die "terraform output failed in $TF_DIR (did you terraform init?)"
+  PROJECT=$(jq -r .project_id.value <<<"$out")
+  ZONE=$(jq -r .zone.value <<<"$out")
+  BUCKET=$(jq -r .bucket.value <<<"$out")
+  TEMPLATE=$(jq -r .instance_template.value <<<"$out")
+  PREFIX=$(jq -r .instance_prefix.value <<<"$out")
+  SECRET=$(jq -r .token_secret.value <<<"$out")
+  MCP_URL=$(jq -r .mcp_url.value <<<"$out")
+  G=(--project "$PROJECT")
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: gcp/scanctl <command> [args]
+
+  run [TARGET ...]          Start a scan now on a fresh VM (targets override the defaults)
+  status [SCAN_ID]          Scan VMs and their heartbeat (phase, progress, recent log)
+  logs SCAN_ID [CONTAINER]  Container logs from Cloud Logging (default: runner)
+  serial SCAN_ID            Boot/startup-script output (install, image pulls, self-delete)
+  ssh SCAN_ID               SSH via IAP (needs enable_iap_ssh = true)
+  stop SCAN_ID [--force]    Graceful stop (partial report) or --force delete the VM
+  reports [YYYY/MM]         List report runs
+  fetch RUN_ID [DIR]        Download one run (default: ~/Desktop/OpenVAS-Reports/RUN_ID)
+  sync-desktop [DIR]        Mirror all reports to ~/Desktop/OpenVAS-Reports
+
+  mcp-user add NAME [viewer|operator]   Create an MCP user; prints their token ONCE
+  mcp-user remove NAME                  Revoke a user (effective within ~60 s)
+  mcp-user list                         Show users and roles
+USAGE
+}
+
+latest_scan() {
+  gcloud compute instances list "${G[@]}" --filter="labels.openvas-scan=true AND zone:($ZONE)" \
+    --sort-by=~creationTimestamp --limit=1 --format='value(name)'
+}
+
+cmd_run() {
+  local name who
+  name="$PREFIX-$(date -u +%Y%m%d-%H%M%S)"
+  who="$(whoami)@cli"
+  {
+    echo "REQUESTED_BY=$who"
+    echo "SCAN_NAME=adhoc"
+    if (( $# > 0 )); then echo "TARGETS=$(IFS=,; echo "$*")"; fi
+  } | gcloud storage cp - "gs://$BUCKET/requests/$name.env" --quiet
+  gcloud compute instances create "$name" "${G[@]}" --zone "$ZONE" \
+    --source-instance-template "$TEMPLATE" \
+    --labels "openvas-scan=true,requested-by=$(printf '%s' "$who" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | cut -c1-63)"
+  echo "started $name: expect ~5 min boot, then 1-3 h of feed loading before scanning."
+  echo "follow along: gcp/scanctl status $name"
+}
+
+cmd_status() {
+  if [[ -n "${1:-}" ]]; then
+    gcloud compute instances describe "$1" "${G[@]}" --zone "$ZONE" --format='table(name,status,creationTimestamp,labels)' 2>/dev/null \
+      || echo "(VM $1 no longer exists)"
+    gcloud storage cat "gs://$BUCKET/status/$1.json" 2>/dev/null \
+      | jq '{phase, scan_status, progress, run_id, exit_code, updated_utc, recent_log: .recent_log[-10:]}' \
+      || echo "(no heartbeat yet: VM is booting or pulling images)"
+    return
+  fi
+  gcloud compute instances list "${G[@]}" --filter="labels.openvas-scan=true" \
+    --format='table(name,zone.basename(),status,creationTimestamp,labels.requested-by)'
+}
+
+cmd_logs() {
+  local name container="${2:-runner}"
+  name="${1:-}"; [[ -n "$name" ]] || name="$(latest_scan)"
+  [[ -n "$name" ]] || die "no scan VM; pass SCAN_ID"
+  gcloud logging read "${G[@]}" --freshness=7d --order=asc --limit=200 --format='value(jsonPayload.data)' \
+    "logName=\"projects/$PROJECT/logs/gcplogs-docker-driver\" AND jsonPayload.instance.name=\"$name\" AND jsonPayload.container.name:\"$container\""
+}
+
+cmd_serial() {
+  [[ -n "${1:-}" ]] || die "usage: gcp/scanctl serial SCAN_ID"
+  gcloud compute instances get-serial-port-output "$1" "${G[@]}" --zone "$ZONE" | grep -E 'openvas-scan|startup-script' | tail -100
+}
+
+cmd_ssh() {
+  [[ -n "${1:-}" ]] || die "usage: gcp/scanctl ssh SCAN_ID"
+  gcloud compute ssh "$1" "${G[@]}" --zone "$ZONE" --tunnel-through-iap
+}
+
+cmd_stop() {
+  [[ -n "${1:-}" ]] || die "usage: gcp/scanctl stop SCAN_ID [--force]"
+  if [[ "${2:-}" == "--force" ]]; then
+    gcloud compute instances delete "$1" "${G[@]}" --zone "$ZONE" --quiet
+  else
+    echo "stopped by $(whoami)@cli" | gcloud storage cp - "gs://$BUCKET/requests/$1.stop" --quiet
+    echo "stop requested; the runner picks it up within a minute and uploads a partial report"
+  fi
+}
+
+cmd_reports() {
+  gcloud storage ls "gs://$BUCKET/reports/${1:+${1%/}/}**/summary.json" 2>/dev/null \
+    | sed -E 's#.*/([0-9]{8}T[0-9]{6}Z)/summary.json#\1#' | sort -r || echo "no reports yet"
+}
+
+cmd_fetch() {
+  [[ -n "${1:-}" ]] || die "usage: gcp/scanctl fetch RUN_ID [DIR]"
+  local run_id; run_id="$(basename "${1%/}")"
+  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "RUN_ID looks like 20261201T080000Z"
+  local dir="${2:-$DESKTOP_DIR/$run_id}"
+  mkdir -p "$dir"
+  gcloud storage cp "gs://$BUCKET/reports/${run_id:0:4}/${run_id:4:2}/$run_id/*" "$dir/"
+  echo "saved to $dir"
+  [[ -f "$dir/summary.json" ]] && jq '{status, targets, result_count, results_by_threat}' "$dir/summary.json" || true
+}
+
+cmd_sync_desktop() {
+  local dir="${1:-$DESKTOP_DIR}"
+  mkdir -p "$dir"
+  gcloud storage rsync -r "gs://$BUCKET/reports" "$dir"
+  echo "reports mirrored to $dir (schedule this with cron/launchd for automatic delivery)"
+}
+
+tokens_json() {
+  gcloud secrets versions access latest --secret "$SECRET" "${G[@]}" 2>/dev/null || echo '{"users":{}}'
+}
+
+put_tokens() {
+  printf '%s' "$1" | gcloud secrets versions add "$SECRET" "${G[@]}" --data-file=- >/dev/null
+  # Keep only the newest version enabled so old hashes can't be resurrected.
+  gcloud secrets versions list "$SECRET" "${G[@]}" --filter='state=ENABLED' --sort-by=~createTime \
+    --format='value(name)' | tail -n +2 | while read -r v; do
+      gcloud secrets versions disable "$v" --secret "$SECRET" "${G[@]}" --quiet >/dev/null
+    done
+}
+
+cmd_mcp_user() {
+  need openssl
+  local action="${1:-}" name="${2:-}" role="${3:-viewer}" current updated token hash
+  case "$action" in
+    list)
+      tokens_json | jq -r '.users | to_entries[] | "\(.key)\t\(.value.role)\t\(.value.created // "")"' | column -t
+      ;;
+    add)
+      [[ "$name" =~ ^[A-Za-z0-9._@-]{1,64}$ ]] || die "NAME: 1-64 chars of letters, digits, . _ @ -"
+      [[ "$role" == viewer || "$role" == operator ]] || die "role must be viewer or operator"
+      current="$(tokens_json)"
+      jq -e --arg n "$name" '.users[$n]' <<<"$current" >/dev/null && die "user $name exists (remove first to rotate)"
+      token="ovm_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+      hash="$(printf '%s' "$token" | openssl dgst -sha256 | awk '{print $NF}')"
+      updated=$(jq --arg n "$name" --arg h "$hash" --arg r "$role" --arg c "$(date -u +%FT%TZ)" \
+        '.users[$n] = {sha256:$h, role:$r, created:$c}' <<<"$current")
+      put_tokens "$updated"
+      cat <<EOT
+
+User '$name' ($role) created. This token is shown ONCE. Send it to them over a secure channel.
+
+  $token
+
+They connect Claude Code with ONE of:
+
+  # (a) CLI, saved in their ~/.claude.json
+  claude mcp add --transport http --scope user openvas-gcp $MCP_URL/mcp \\
+    --header "Authorization: Bearer $token"
+
+  # (b) the repo's .mcp.json; the token stays in an env var
+  export OPENVAS_GCP_MCP_TOKEN='$token'
+
+EOT
+      ;;
+    remove)
+      [[ -n "$name" ]] || die "usage: gcp/scanctl mcp-user remove NAME"
+      current="$(tokens_json)"
+      jq -e --arg n "$name" '.users[$n]' <<<"$current" >/dev/null || die "no such user $name"
+      put_tokens "$(jq --arg n "$name" 'del(.users[$n])' <<<"$current")"
+      echo "revoked $name (the server picks this up within about a minute)"
+      ;;
+    *) die "usage: gcp/scanctl mcp-user add NAME [viewer|operator] | remove NAME | list" ;;
+  esac
+}
+
+main() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in ""|-h|--help|help) usage; exit 0 ;; esac
+  load_outputs
+  case "$sub" in
+    run) cmd_run "$@" ;;
+    status) cmd_status "$@" ;;
+    logs) cmd_logs "$@" ;;
+    serial) cmd_serial "$@" ;;
+    ssh) cmd_ssh "$@" ;;
+    stop) cmd_stop "$@" ;;
+    reports) cmd_reports "$@" ;;
+    fetch) cmd_fetch "$@" ;;
+    sync-desktop) cmd_sync_desktop "$@" ;;
+    mcp-user) cmd_mcp_user "$@" ;;
+    *) usage; exit 1 ;;
+  esac
+}
+
+main "$@"
