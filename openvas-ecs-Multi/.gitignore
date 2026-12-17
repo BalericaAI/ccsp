@@ -1,0 +1,17 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan.bin
+crash.log
+crash.*.log
+# Local tfvars may hold environment-specific IDs; pipeline uses the *_TFVARS repo variable.
+**/terraform/*.tfvars
+!**/terraform/*.tfvars.example
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/

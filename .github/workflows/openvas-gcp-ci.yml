@@ -1,0 +1,121 @@
+name: openvas-gcp-ci
+
+# PRs touching openvas-ecs-Multi/: lint + tests, image builds, and a
+# read-only terraform plan using the GCP plan service account (via WIF).
+
+on:
+  pull_request:
+    paths:
+      - 'openvas-ecs-Multi/**'
+      - '.github/workflows/openvas-gcp-ci.yml'
+
+permissions:
+  contents: read
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TF_DIR: openvas-ecs-Multi/openvas-ecs/gcp/terraform
+
+jobs:
+  test:
+    name: Lint & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Ruff
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: ruff check .
+      - name: Pytest
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: pytest -q
+
+  images:
+    name: Build images (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build runner image
+        run: docker build -t openvas-runner:ci openvas-ecs-Multi/openvas-ecs/runner
+      - name: Build mcp image
+        run: docker build -t openvas-mcp:ci openvas-ecs-Multi/openvas-ecs/mcp_server
+
+  terraform:
+    name: fmt / validate / plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to GCP (plan SA via WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+
+      - name: Format check
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform fmt -check -recursive
+
+      - name: Write tfvars from repo variable
+        working-directory: ${{ env.TF_DIR }}
+        env:
+          GCP_TFVARS: ${{ vars.GCP_TFVARS }}
+        run: printf '%s' "$GCP_TFVARS" > pipeline.auto.tfvars
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform init -input=false -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}"
+
+      - name: Terraform validate
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform validate
+
+      - name: Terraform plan (read-only SA)
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform plan -input=false -no-color \
+            -var "runner_image_tag=ci" \
+            -var "mcp_image_tag=ci" | tee plan.txt
+
+      - name: Post plan as PR comment
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '### Terraform plan (GCP)\n```\n';
+            try {
+              let plan = fs.readFileSync('openvas-ecs-Multi/openvas-ecs/gcp/terraform/plan.txt', 'utf8');
+              if (plan.length > 60000) plan = plan.slice(-60000);
+              body += plan;
+            } catch (e) {
+              body += 'plan output unavailable: ' + e.message;
+            }
+            body += '\n```';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

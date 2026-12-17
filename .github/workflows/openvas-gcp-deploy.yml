@@ -1,0 +1,134 @@
+name: openvas-gcp-deploy
+
+# Deploys the OpenVAS-on-GCP stack (openvas-ecs-Multi/openvas-ecs/gcp) via
+# Workload Identity Federation. Push to main or run manually. The `deploy`
+# job targets the `production-gcp` environment (required-reviewer approval).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'openvas-ecs-Multi/**'
+      - '.github/workflows/openvas-gcp-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: openvas-gcp-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  MCP_DIR: openvas-ecs-Multi/openvas-ecs/mcp_server
+  RUNNER_DIR: openvas-ecs-Multi/openvas-ecs/runner
+  TF_DIR: openvas-ecs-Multi/openvas-ecs/gcp/terraform
+
+jobs:
+  test:
+    name: Lint & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Ruff
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: ruff check .
+      - name: Pytest
+        working-directory: openvas-ecs-Multi/openvas-ecs/mcp_server
+        run: pytest -q
+
+  deploy:
+    name: Build, push & terraform apply
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production-gcp        # <-- required-reviewer approval gate
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to GCP (deploy SA via WIF)
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - name: Build & push images (immutable, tagged with the commit SHA)
+        env:
+          REG: ${{ vars.GCP_REGION }}-docker.pkg.dev
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          base="$REG/$PROJECT/openvas"
+          for name in runner mcp; do
+            case "$name" in
+              runner) ctx="$RUNNER_DIR" ;;
+              mcp)    ctx="$MCP_DIR" ;;
+            esac
+            img="$base/$name:$GITHUB_SHA"
+            if gcloud artifacts docker images describe "$img" >/dev/null 2>&1; then
+              echo "$img already present, skipping build"
+            else
+              echo "Building $img from $ctx"
+              docker build -t "$img" "$ctx"
+              docker push "$img"
+            fi
+          done
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+
+      - name: Write tfvars from repo variable
+        working-directory: ${{ env.TF_DIR }}
+        env:
+          GCP_TFVARS: ${{ vars.GCP_TFVARS }}
+        run: printf '%s' "$GCP_TFVARS" > pipeline.auto.tfvars
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform init -input=false -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}"
+
+      - name: Terraform plan
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform plan -input=false \
+            -var "runner_image_tag=${GITHUB_SHA}" \
+            -var "mcp_image_tag=${GITHUB_SHA}"
+
+      - name: Terraform apply
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform apply -input=false -auto-approve \
+            -var "runner_image_tag=${GITHUB_SHA}" \
+            -var "mcp_image_tag=${GITHUB_SHA}"
+
+      - name: Outputs
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          echo "### OpenVAS GCP stack deployed :rocket:" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform output >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "MCP URL: $(terraform output -raw mcp_url)"
