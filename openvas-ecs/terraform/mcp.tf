@@ -142,59 +142,54 @@ resource "aws_iam_role" "mcp" {
 
 data "aws_iam_policy_document" "mcp" {
   statement {
-    sid       = "StartScans"
-    actions   = ["ecs:RunTask"]
-    resources = ["arn:${local.partition}:ecs:${local.region}:${local.account_id}:task-definition/${aws_ecs_task_definition.scan.family}:*"]
-    condition {
-      test     = "ArnEquals"
-      variable = "ecs:cluster"
-      values   = [aws_ecs_cluster.this.arn]
-    }
+    sid       = "LaunchScans"
+    actions   = ["ec2:RunInstances"]
+    resources = ["*"]
   }
 
   statement {
-    sid       = "TagScanTasks"
-    actions   = ["ecs:TagResource"]
-    resources = ["arn:${local.partition}:ecs:${local.region}:${local.account_id}:task/${aws_ecs_cluster.this.name}/*"]
+    sid       = "TagOnRun"
+    actions   = ["ec2:CreateTags"]
+    resources = ["arn:${local.partition}:ec2:${local.region}:${local.account_id}:*/*"]
     condition {
       test     = "StringEquals"
-      variable = "ecs:CreateAction"
-      values   = ["RunTask"]
+      variable = "ec2:CreateAction"
+      values   = ["RunInstances"]
     }
   }
 
   statement {
-    sid       = "WatchAndStopScans"
-    actions   = ["ecs:DescribeTasks", "ecs:StopTask"]
-    resources = ["arn:${local.partition}:ecs:${local.region}:${local.account_id}:task/${aws_ecs_cluster.this.name}/*"]
+    sid       = "WatchScans"
+    actions   = ["ec2:DescribeInstances"]
+    resources = ["*"]
   }
 
   statement {
-    sid       = "ListScans"
-    actions   = ["ecs:ListTasks"]
+    sid       = "StopScans"
+    actions   = ["ec2:TerminateInstances"]
     resources = ["*"]
     condition {
-      test     = "ArnEquals"
-      variable = "ecs:cluster"
-      values   = [aws_ecs_cluster.this.arn]
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/OpenvasScanner"
+      values   = ["true"]
     }
   }
 
   statement {
-    sid       = "PassScanRoles"
+    sid       = "PassScanRole"
     actions   = ["iam:PassRole"]
-    resources = [aws_iam_role.execution.arn, aws_iam_role.task.arn]
+    resources = [aws_iam_role.scan_vm.arn]
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "iam:PassedToService"
-      values   = ["ecs-tasks.amazonaws.com"]
+      values   = ["ec2.amazonaws.com"]
     }
   }
 
   statement {
-    sid       = "ReadRunnerLogs"
-    actions   = ["logs:GetLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.scan.arn}:log-stream:runner/*"]
+    sid       = "ReadScanStatus"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.reports.arn}/status/*"]
   }
 
   statement {
@@ -260,12 +255,9 @@ resource "aws_ecs_task_definition" "mcp" {
     environment = [
       { name = "AWS_REGION", value = local.region },
       { name = "MCP_PUBLIC_URL", value = local.mcp_url },
-      { name = "ECS_CLUSTER", value = aws_ecs_cluster.this.name },
-      { name = "SCAN_TASK_FAMILY", value = aws_ecs_task_definition.scan.family },
-      { name = "SCAN_CAPACITY_PROVIDER", value = aws_ecs_capacity_provider.this.name },
-      { name = "SCAN_SUBNETS", value = join(",", var.subnet_ids) },
-      { name = "SCAN_SECURITY_GROUP", value = aws_security_group.scanner.id },
-      { name = "SCAN_LOG_GROUP", value = aws_cloudwatch_log_group.scan.name },
+      { name = "SCAN_LAUNCH_TEMPLATE_ID", value = aws_launch_template.scan.id },
+      { name = "SCAN_SUBNET", value = var.subnet_ids[0] },
+      { name = "STATUS_PREFIX", value = "status" },
       { name = "REPORT_BUCKET", value = aws_s3_bucket.reports.bucket },
       { name = "TOKEN_SECRET_ID", value = aws_secretsmanager_secret.mcp_tokens.arn },
       { name = "ALLOWED_TARGET_CIDRS", value = join(",", local.allowed_target_cidrs) },

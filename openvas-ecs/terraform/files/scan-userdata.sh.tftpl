@@ -1,0 +1,88 @@
+#!/bin/bash
+# OpenVAS scan VM bootstrap (AWS). Every scan gets a fresh EC2 instance; this
+# script runs the scan end to end via docker compose, then terminates the
+# instance. Mirrors the GCP startup.sh, translated to IMDSv2 + ECR + S3.
+#
+# Config objects in S3: config/compose.yaml, config/defaults.env
+# Per-scan overrides come from instance tags (read via IMDS): OpenvasTargets,
+# OpenvasScanName, OpenvasRequestedBy (all optional; defaults.env wins otherwise).
+set -euo pipefail
+
+REGION="${region}"
+BUCKET="${bucket}"
+ECR="${ecr_registry}"
+PREFIX="${report_prefix}"
+KEEP_ON_FAILURE="${keep_on_failure}"
+WORK=/opt/openvas
+
+# ---- IMDSv2 helpers ----
+tok() { curl -fsS -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300"; }
+md()  { curl -fsS -H "X-aws-ec2-metadata-token: $(tok)" "http://169.254.169.254/latest/meta-data/$1"; }
+tag() { md "tags/instance/$1" 2>/dev/null || true; }
+
+IID=$(md instance-id)
+
+RC=1
+finish() {
+  set +e
+  echo "openvas-scan: runner exit code $RC"
+  if [ -f "$WORK/compose.yaml" ]; then
+    (cd "$WORK" && docker compose logs --no-color --tail 300 runner) > "$WORK/runner-tail.log" 2>&1
+    aws s3 cp "$WORK/runner-tail.log" "s3://$BUCKET/status/$IID.runner.log" --region "$REGION" >/dev/null 2>&1
+  fi
+  if [ "$RC" != "0" ] && [ "$RC" != "2" ] && [ "$KEEP_ON_FAILURE" = "true" ]; then
+    echo "openvas-scan: keeping instance for debugging"
+    return
+  fi
+  echo "openvas-scan: terminating $IID"
+  aws ec2 terminate-instances --instance-ids "$IID" --region "$REGION" >/dev/null 2>&1 || true
+}
+trap finish EXIT
+
+mkdir -p "$WORK" && cd "$WORK"
+if [ -f .started ]; then echo "openvas-scan: instance rebooted mid-scan, giving up"; exit 1; fi
+touch .started
+
+echo "openvas-scan: installing Docker + AWS CLI"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq docker.io docker-compose-v2 unzip curl >/dev/null
+systemctl enable --now docker
+if ! command -v aws >/dev/null 2>&1; then
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscli.zip
+  unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install >/dev/null
+fi
+
+echo "openvas-scan: logging in to ECR"
+aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$ECR"
+
+echo "openvas-scan: fetching config from S3"
+aws s3 cp "s3://$BUCKET/config/compose.yaml" compose.yaml --region "$REGION"
+aws s3 cp "s3://$BUCKET/config/defaults.env" defaults.env --region "$REGION"
+
+# Per-scan overrides from instance tags (empty if not set). Only write keys that
+# are present so defaults.env remains the fallback.
+: > instance.env
+echo "SCAN_ID=$IID" >> instance.env
+echo "S3_BUCKET=$BUCKET" >> instance.env
+echo "S3_PREFIX=$PREFIX" >> instance.env
+T=$(tag OpenvasTargets);      [ -n "$T" ] && echo "TARGETS=$T" >> instance.env
+N=$(tag OpenvasScanName);     [ -n "$N" ] && echo "SCAN_NAME=$N" >> instance.env
+R=$(tag OpenvasRequestedBy);  [ -n "$R" ] && echo "REQUESTED_BY=$R" >> instance.env
+E=$(tag OpenvasExclude);      [ -n "$E" ] && echo "EXCLUDE_HOSTS=$E" >> instance.env
+P=$(tag OpenvasPortList);     [ -n "$P" ] && echo "PORT_LIST_ID=$P" >> instance.env
+A=$(tag OpenvasAliveTest);    [ -n "$A" ] && echo "ALIVE_TEST=$A" >> instance.env
+
+echo "openvas-scan: starting stack (feed containers copy data first)"
+docker compose up -d --quiet-pull
+
+# Stream a status tail to S3 every 30s so scan_status shows live progress.
+( while true; do
+    (cd "$WORK" && docker compose logs --no-color --tail 80 runner) > "$WORK/status.log" 2>&1 || true
+    aws s3 cp "$WORK/status.log" "s3://$BUCKET/status/$IID.runner.log" --region "$REGION" >/dev/null 2>&1 || true
+    sleep 30
+  done ) &
+STATUS_PID=$!
+
+RC=$(docker wait "$(docker compose ps -aq runner)")
+kill "$STATUS_PID" 2>/dev/null || true

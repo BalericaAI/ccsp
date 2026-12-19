@@ -1,4 +1,6 @@
-"""AWS operations behind the MCP tools: ECS for scans, S3 for reports, Logs for progress."""
+"""AWS operations behind the MCP tools: EC2 for scan hosts, S3 for reports and
+live status. Each scan is a fresh EC2 instance launched from a launch template
+that runs the Greenbone stack via docker compose and deletes itself when done."""
 
 from __future__ import annotations
 
@@ -20,7 +22,10 @@ REPORT_FILES = {
     "summary": ("summary.json", "application/json"),
 }
 
-ACTIVE_STATES = {"PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING"}
+# EC2 instance states that mean a scan is still in progress.
+ACTIVE_STATES = {"pending", "running"}
+INACTIVE_STATES = ["shutting-down", "stopping", "stopped", "terminated"]
+SCANNER_TAG = "OpenvasScanner"
 
 
 def _iso(value: Any) -> str | None:
@@ -31,8 +36,7 @@ class ScanBackend:
     def __init__(self, settings: Settings):
         self.s = settings
         cfg = Config(retries={"mode": "standard", "max_attempts": 5})
-        self.ecs = boto3.client("ecs", region_name=settings.region, config=cfg)
-        self.logs = boto3.client("logs", region_name=settings.region, config=cfg)
+        self.ec2 = boto3.client("ec2", region_name=settings.region, config=cfg)
         self.s3 = boto3.client(
             "s3",
             region_name=settings.region,
@@ -42,87 +46,89 @@ class ScanBackend:
 
     # ------------------------------------------------------------------ scans
 
-    def _describe(self, arns: list[str]) -> list[dict[str, Any]]:
-        if not arns:
-            return []
-        tasks = self.ecs.describe_tasks(cluster=self.s.cluster, tasks=arns, include=["TAGS"])["tasks"]
-        out = []
-        for t in tasks:
-            runner = next((c for c in t.get("containers", []) if c["name"] == "runner"), {})
-            tags = {x["key"]: x["value"] for x in t.get("tags", [])}
-            out.append(
-                {
-                    "task_id": t["taskArn"].rsplit("/", 1)[-1],
-                    "status": t.get("lastStatus"),
-                    "desired_status": t.get("desiredStatus"),
-                    "started_by": t.get("startedBy"),
-                    "requested_by": tags.get("RequestedBy"),
-                    "created_at": _iso(t.get("createdAt")),
-                    "started_at": _iso(t.get("startedAt")),
-                    "stopped_at": _iso(t.get("stoppedAt")),
-                    "stopped_reason": t.get("stoppedReason"),
-                    "runner_status": runner.get("lastStatus"),
-                    "runner_exit_code": runner.get("exitCode"),
-                }
-            )
-        return sorted(out, key=lambda x: x["created_at"] or "", reverse=True)
-
-    def _list(self, desired: str) -> list[str]:
-        return self.ecs.list_tasks(cluster=self.s.cluster, family=self.s.task_family, desiredStatus=desired)["taskArns"]
+    def _describe(self, filters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for page in self.ec2.get_paginator("describe_instances").paginate(Filters=filters):
+            for res in page.get("Reservations", []):
+                for i in res.get("Instances", []):
+                    tags = {t["Key"]: t["Value"] for t in i.get("Tags", [])}
+                    out.append(
+                        {
+                            "task_id": i["InstanceId"],
+                            "status": i["State"]["Name"],
+                            "requested_by": tags.get("OpenvasRequestedBy"),
+                            "started_by": tags.get("OpenvasRequestedBy"),
+                            "scan_name": tags.get("OpenvasScanName"),
+                            "targets": tags.get("OpenvasTargets"),
+                            "launched_at": _iso(i.get("LaunchTime")),
+                        }
+                    )
+        return sorted(out, key=lambda x: x["launched_at"] or "", reverse=True)
 
     def active_scans(self) -> list[dict[str, Any]]:
-        return [t for t in self._describe(self._list("RUNNING")) if t["status"] in ACTIVE_STATES]
+        return self._describe(
+            [
+                {"Name": f"tag:{SCANNER_TAG}", "Values": ["true"]},
+                {"Name": "instance-state-name", "Values": list(ACTIVE_STATES)},
+            ]
+        )
 
     def recent_stopped(self) -> list[dict[str, Any]]:
-        # ECS keeps stopped tasks visible for roughly an hour.
-        return self._describe(self._list("STOPPED")[:10])
+        # EC2 keeps terminated instances visible for roughly an hour.
+        return self._describe(
+            [
+                {"Name": f"tag:{SCANNER_TAG}", "Values": ["true"]},
+                {"Name": "instance-state-name", "Values": INACTIVE_STATES},
+            ]
+        )[:10]
 
     def get_scan(self, task_id: str) -> dict[str, Any] | None:
-        found = self._describe([task_id])
+        found = self._describe([{"Name": "instance-id", "Values": [task_id]}])
         return found[0] if found else None
 
     def runner_log_tail(self, task_id: str, lines: int = 20) -> list[str]:
+        key = f"{self.s.status_prefix}/{task_id}.runner.log"
         try:
-            resp = self.logs.get_log_events(
-                logGroupName=self.s.log_group,
-                logStreamName=f"runner/runner/{task_id}",
-                limit=lines,
-                startFromHead=False,
-            )
-        except self.logs.exceptions.ResourceNotFoundException:
-            return ["(runner has not logged yet; the scan host may still be starting)"]
-        return [e["message"].rstrip() for e in resp.get("events", [])]
+            body = self.s3.get_object(Bucket=self.s.bucket, Key=key)["Body"].read().decode("utf-8", "replace")
+        except self.s3.exceptions.NoSuchKey:
+            return ["(runner has not reported yet; the scan host may still be booting)"]
+        except Exception:  # noqa: BLE001 - status is best-effort
+            return ["(no runner status available yet)"]
+        return body.splitlines()[-lines:]
 
     def start_scan(self, user: str, targets: list[str], env_overrides: dict[str, str]) -> dict[str, Any]:
-        env = {"TARGETS": ",".join(targets), "REQUESTED_BY": user, "SCAN_NAME": f"mcp-{user}", **env_overrides}
-        resp = self.ecs.run_task(
-            cluster=self.s.cluster,
-            taskDefinition=self.s.task_family,
-            capacityProviderStrategy=[{"capacityProvider": self.s.capacity_provider, "weight": 1, "base": 1}],
-            networkConfiguration={
-                "awsvpcConfiguration": {
-                    "subnets": self.s.subnets,
-                    "securityGroups": [self.s.security_group],
-                    "assignPublicIp": "DISABLED",
-                }
-            },
-            overrides={
-                "containerOverrides": [
-                    {"name": "runner", "environment": [{"name": k, "value": v} for k, v in env.items()]}
-                ]
-            },
-            startedBy=f"mcp:{user}"[:36],
-            tags=[{"key": "RequestedBy", "value": user[:256]}],
-            propagateTags="TASK_DEFINITION",
-            enableExecuteCommand=True,
+        tags = [
+            {"Key": SCANNER_TAG, "Value": "true"},
+            {"Key": "Name", "Value": f"openvas-scan-{user}"[:255]},
+            {"Key": "OpenvasTargets", "Value": ",".join(targets)[:255]},
+            {"Key": "OpenvasScanName", "Value": f"mcp-{user}"[:255]},
+            {"Key": "OpenvasRequestedBy", "Value": user[:255]},
+        ]
+        # Map the server's runner-env overrides onto instance tags the VM reads.
+        tag_for = {"EXCLUDE_HOSTS": "OpenvasExclude", "PORT_LIST_ID": "OpenvasPortList", "ALIVE_TEST": "OpenvasAliveTest"}
+        for env_key, tag_key in tag_for.items():
+            val = env_overrides.get(env_key)
+            if val:
+                tags.append({"Key": tag_key, "Value": str(val)[:255]})
+
+        resp = self.ec2.run_instances(
+            LaunchTemplate={"LaunchTemplateId": self.s.launch_template_id, "Version": "$Latest"},
+            MinCount=1,
+            MaxCount=1,
+            SubnetId=self.s.scan_subnet,
+            TagSpecifications=[{"ResourceType": "instance", "Tags": tags}],
         )
-        if resp.get("failures") or not resp.get("tasks"):
-            raise RuntimeError(f"ECS RunTask failed: {resp.get('failures')}")
-        return self._describe([resp["tasks"][0]["taskArn"]])[0]
+        inst = resp["Instances"][0]
+        return {
+            "task_id": inst["InstanceId"],
+            "status": inst["State"]["Name"],
+            "targets": targets,
+            "note": "Scan host is launching. Expect feed loading for 1-3 hours before scanning begins. Check with scan_status.",
+        }
 
     def stop_scan(self, task_id: str, user: str) -> str:
-        resp = self.ecs.stop_task(cluster=self.s.cluster, task=task_id, reason=f"stopped by {user} via MCP"[:255])
-        return resp["task"]["desiredStatus"]
+        self.ec2.terminate_instances(InstanceIds=[task_id])
+        return "terminated"
 
     # ------------------------------------------------------------------ reports
 

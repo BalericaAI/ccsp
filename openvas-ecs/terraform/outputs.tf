@@ -6,12 +6,14 @@ output "cluster_name" {
   value = aws_ecs_cluster.this.name
 }
 
-output "capacity_provider" {
-  value = aws_ecs_capacity_provider.this.name
+output "scan_launch_template_id" {
+  description = "Scan VMs are launched from this template (by the scheduler and the MCP server)."
+  value       = aws_launch_template.scan.id
 }
 
-output "task_definition_family" {
-  value = aws_ecs_task_definition.scan.family
+output "scanner_role" {
+  description = "Instance-profile role the scan VM runs as. Allow inbound from the scanner SG on your targets."
+  value       = aws_iam_role.scan_vm.name
 }
 
 output "subnet_ids" {

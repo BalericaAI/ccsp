@@ -122,9 +122,21 @@ variable "schedule_timezone" {
 ############################
 
 variable "instance_type" {
-  description = "EC2 instance type for the scan host. 4 vCPU / 16 GiB is a comfortable floor."
+  description = "Deprecated (ECS host). Kept for compatibility; scan VM uses scan_instance_type."
   type        = string
   default     = "m6i.xlarge"
+}
+
+variable "scan_instance_type" {
+  description = "EC2 instance type for the per-scan Docker host. 4 vCPU / 16 GiB is a comfortable floor."
+  type        = string
+  default     = "m6i.xlarge"
+}
+
+variable "keep_vm_on_failure" {
+  description = "Keep a scan VM whose runner failed (exit 1) for debugging instead of self-terminating."
+  type        = bool
+  default     = false
 }
 
 variable "task_memory_mib" {

@@ -13,13 +13,10 @@ class Settings:
     region: str = field(default_factory=lambda: os.environ.get("AWS_REGION", "us-east-1"))
     public_url: str = field(default_factory=lambda: os.environ.get("MCP_PUBLIC_URL", "http://localhost:8000"))
 
-    # ECS
-    cluster: str = field(default_factory=lambda: os.environ.get("ECS_CLUSTER", ""))
-    task_family: str = field(default_factory=lambda: os.environ.get("SCAN_TASK_FAMILY", ""))
-    capacity_provider: str = field(default_factory=lambda: os.environ.get("SCAN_CAPACITY_PROVIDER", ""))
-    subnets: list[str] = field(default_factory=lambda: _csv("SCAN_SUBNETS"))
-    security_group: str = field(default_factory=lambda: os.environ.get("SCAN_SECURITY_GROUP", ""))
-    log_group: str = field(default_factory=lambda: os.environ.get("SCAN_LOG_GROUP", ""))
+    # Scan host (EC2 instance launched from the launch template)
+    launch_template_id: str = field(default_factory=lambda: os.environ.get("SCAN_LAUNCH_TEMPLATE_ID", ""))
+    scan_subnet: str = field(default_factory=lambda: os.environ.get("SCAN_SUBNET", ""))
+    status_prefix: str = field(default_factory=lambda: os.environ.get("STATUS_PREFIX", "status").strip("/"))
 
     # Reports
     bucket: str = field(default_factory=lambda: os.environ.get("REPORT_BUCKET", ""))

@@ -1,0 +1,6 @@
+# Shell scripts and rendered templates must stay LF — CRLF would break the
+# EC2 user-data shebang and the compose file on the Linux scan host.
+*.sh      text eol=lf
+*.tftpl   text eol=lf
+scanctl   text eol=lf
+*.py      text eol=lf
