@@ -1,16 +1,27 @@
 # OpenVAS on ECS: scheduled + on-demand internal scans, driven from Claude Code
 
-Greenbone Community Edition (OpenVAS) runs as an on-demand ECS task with no GUI. It is controlled through a **remote MCP server** that any authorised Claude Code user can connect to. Reports land in **S3**, and Claude Code saves them to the user's **Desktop**. Everything is deployed by a **GitHub Actions** pipeline.
+> **📚 Class materials:** see [`docs/CLASS-GUIDE.md`](docs/CLASS-GUIDE.md) for the full
+> deployment guide (both AWS and GCP, with the real-world lessons from building it) and
+> [`docs/ENTRA-ID-INTEGRATION.md`](docs/ENTRA-ID-INTEGRATION.md) for governing access with
+> Microsoft Entra ID.
+>
+> **Architecture note:** the scan host is now a **self-deleting EC2 instance running the full
+> Greenbone `docker compose` stack** — not an ECS task. ECS caps a task at 10 containers but
+> Greenbone has 15, so the scan ran as Docker-on-EC2 instead (see the guide's "Lessons" section).
+> The MCP server is still a Fargate service behind an ALB.
+
+Greenbone Community Edition (OpenVAS) runs as an **on-demand EC2 instance** (Docker Compose, no GUI) that is created per scan and deletes itself when done. It is controlled through a **remote MCP server** that any authorised Claude Code user can connect to. Reports land in **S3**, and Claude Code saves them to the user's **Desktop**. Everything is deployed by a **GitHub Actions** pipeline.
 
 ```
  Claude Code users ──HTTPS + bearer token──► ALB ──► MCP server (Fargate, always on, roughly $25-30/mo incl. ALB)
-                                                        │ ecs:RunTask / StopTask, S3 read, log tail
+                                                        │ ec2:RunInstances / TerminateInstances, S3 read, status tail
  EventBridge (monthly) ─────────────────────────────────┤
                                                         ▼
-                          capacity provider: ASG 0 → 1 (EC2, only while scanning)
-             ┌────────── scan task (awsvpc ENI in your private subnet) ───────────┐
+                          ec2:RunInstances from a launch template (fresh VM per scan)
+             ┌────────── scan VM: EC2 instance (Ubuntu 24.04, docker compose) ────┐
              │ feed containers → redis · pg-gvm · gvmd · openvasd · ospd-openvas  │
-             │ runner: wait for feeds → scan → export                             │
+             │ runner: wait for feeds → scan → export → upload to S3              │
+             │ runner exits → the instance terminates itself                     │
              └────────────────────────────────────────────────────────────────────┘
                                                         ▼
                 s3://…-reports-…/reports/YYYY/MM/<run_id>/{report.xml,csv,txt,summary.json}

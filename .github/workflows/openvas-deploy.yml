@@ -9,6 +9,8 @@ on:
     branches: [main]
     paths:
       - 'openvas-ecs/**'
+      - '!openvas-ecs/**/*.md'   # docs don't need a deploy
+      - '!openvas-ecs/docs/**'
       - '.github/workflows/openvas-deploy.yml'
   workflow_dispatch:
 
