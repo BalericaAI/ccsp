@@ -109,10 +109,15 @@ def gmp_session():
 def cmd(gmp, element):
     xml = element if isinstance(element, str) else etree.tostring(element, encoding="unicode")
     resp = gmp.send_command(xml)
-    # send_command() returns the raw XML string; the connection transform only
-    # applies to the high-level gmp.* methods. Parse it here so callers get an
-    # lxml element (and GMP error statuses still raise via the check transform).
-    return EtreeCheckCommandTransform()(resp) if isinstance(resp, str) else resp
+    # send_command() returns the raw XML response as a str; the connection
+    # transform only applies to the high-level gmp.* methods. Convert here so
+    # callers get an lxml element (and GMP error statuses still raise via the
+    # check transform). The transform does etree.XML(bytes(response)), which
+    # needs bytes — bytes(str) raises "string argument without an encoding" —
+    # so encode first.
+    if isinstance(resp, str):
+        resp = resp.encode("utf-8")
+    return EtreeCheckCommandTransform()(resp) if isinstance(resp, (bytes, bytearray)) else resp
 
 
 def el(tag, text=None, **attrs):
