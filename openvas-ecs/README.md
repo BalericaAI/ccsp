@@ -1,9 +1,15 @@
 # OpenVAS on ECS: scheduled + on-demand internal scans, driven from Claude Code
 
-> **📚 Class materials:** see [`docs/CLASS-GUIDE.md`](docs/CLASS-GUIDE.md) for the full
-> deployment guide (both AWS and GCP, with the real-world lessons from building it) and
-> [`docs/ENTRA-ID-INTEGRATION.md`](docs/ENTRA-ID-INTEGRATION.md) for governing access with
-> Microsoft Entra ID.
+> **📚 Class materials**
+>
+> Shareable web pages (hand these to students):
+> - 🛡️ **[OpenVAS deployment reference](https://claude.ai/code/artifact/e99f7444-38f4-42a3-b5da-56ffa8532f0c)** — both clouds, the pipeline, and the build lessons
+> - 🔐 **[Governing OpenVAS with Microsoft Entra ID](https://claude.ai/code/artifact/e4bf8d4b-b6b7-468a-a691-d0ed15dd1edf)** — identity-governed access, step by step
+>
+> Full source in the repo: [`docs/CLASS-GUIDE.md`](docs/CLASS-GUIDE.md) (both AWS and GCP,
+> with the real-world lessons from building it) and
+> [`docs/ENTRA-ID-INTEGRATION.md`](docs/ENTRA-ID-INTEGRATION.md) (governing access with
+> Microsoft Entra ID).
 >
 > **Architecture note:** the scan host is now a **self-deleting EC2 instance running the full
 > Greenbone `docker compose` stack** — not an ECS task. ECS caps a task at 10 containers but
